@@ -56,6 +56,7 @@ export const ExportModal: React.FC = () => {
   const fileName = useEditorStore((s) => s.fileName);
   const params = useEditorStore((s) => s.params);
   const crop = useEditorStore((s) => s.crop);
+  const retouchMask = useEditorStore((s) => s.retouchMask);
 
   const [selectedId, setSelectedId] = useState<ExportPresetId>('web');
   const [stripExif, setStripExif] = useState(true);
@@ -80,7 +81,8 @@ export const ExportModal: React.FC = () => {
           image,
           params,
           crop,
-          activePreset.maxLongEdge
+          activePreset.maxLongEdge,
+          retouchMask
         );
         outCanvas.toBlob(
           (blob) => {

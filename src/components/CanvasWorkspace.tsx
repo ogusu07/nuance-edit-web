@@ -1,14 +1,35 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Upload, Columns2, ImagePlus } from 'lucide-react';
 import {
+  cloneRetouchMask,
+  stampRetouchStroke,
+} from '../engine/retouchMask';
+import {
   computeHistogram,
   createProxySource,
   WebGLImageRenderer,
 } from '../engine/webglPipeline';
 import { useEditorStore } from '../store/useEditorStore';
+import { RetouchBrushType } from '../types/editor';
 import { parseExifFromFile } from '../utils/exif';
 import { CropOverlay } from './CropOverlay';
 import { DofOverlay } from './DofOverlay';
+
+const BRUSH_RING_COLORS: Record<RetouchBrushType, string> = {
+  beard: '#FF9F0A',
+  darkCircle: '#64D2FF',
+  blemish: '#FF375F',
+  shine: '#FFD60A',
+  eraser: '#e5e5ea',
+};
+
+const BRUSH_LABELS: Record<RetouchBrushType, string> = {
+  beard: '青髭補正ブラシ',
+  darkCircle: 'クマ・影軽減ブラシ',
+  blemish: '肌荒れ・シミ消しブラシ',
+  shine: 'テカリ軽減ブラシ',
+  eraser: '消しゴム',
+};
 
 interface CanvasWorkspaceProps {
   onOpenFile: () => void;
@@ -19,6 +40,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({ onOpenFile }) 
   const params = useEditorStore((s) => s.params);
   const crop = useEditorStore((s) => s.crop);
   const toolMode = useEditorStore((s) => s.toolMode);
+  const retouchMask = useEditorStore((s) => s.retouchMask);
+  const retouchMaskVersion = useEditorStore((s) => s.retouchMaskVersion);
+  const retouchBrush = useEditorStore((s) => s.retouchBrush);
+  const showRetouchOverlay = useEditorStore((s) => s.showRetouchOverlay);
+  const ensureRetouchMask = useEditorStore((s) => s.ensureRetouchMask);
+  const notifyRetouchMaskUpdated = useEditorStore((s) => s.notifyRetouchMaskUpdated);
   const splitView = useEditorStore((s) => s.splitView);
   const splitPosition = useEditorStore((s) => s.splitPosition);
   const setSplitPosition = useEditorStore((s) => s.setSplitPosition);
@@ -41,8 +68,23 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({ onOpenFile }) 
   const rendererRef = useRef<WebGLImageRenderer | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [displaySize, setDisplaySize] = useState({ width: 800, height: 533 });
+  const [brushCursor, setBrushCursor] = useState<{ x: number; y: number; visible: boolean }>({
+    x: 0,
+    y: 0,
+    visible: false,
+  });
 
   const panDragRef = useRef<{ startX: number; startY: number; origPan: { x: number; y: number } } | null>(null);
+  const retouchDragRef = useRef<{
+    lastX: number;
+    lastY: number;
+    snapshot: {
+      params: ReturnType<typeof useEditorStore.getState>['params'];
+      crop: ReturnType<typeof useEditorStore.getState>['crop'];
+      activePresetId: string | null;
+      retouchMask: ReturnType<typeof cloneRetouchMask>;
+    };
+  } | null>(null);
   const zoomDragRef = useRef<{
     startX: number;
     startY: number;
@@ -133,6 +175,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({ onOpenFile }) 
     rendererRef.current.uploadImage(proxy.canvas, proxy.width, proxy.height);
   }, [image]);
 
+  // Upload retouch mask texture whenever mask changes or strokes are painted
+  useEffect(() => {
+    if (!rendererRef.current) return;
+    rendererRef.current.uploadRetouchMask(retouchMask);
+  }, [retouchMask, retouchMaskVersion, image]);
+
   // Compute fitted display size inside container
   useEffect(() => {
     const updateSize = () => {
@@ -156,7 +204,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({ onOpenFile }) 
     return () => ro.disconnect();
   }, [image]);
 
-  // Render WebGL frame whenever params, image, or view flags change
+  // Render WebGL frame whenever params, image, retouch mask, or view flags change
   useEffect(() => {
     const renderer = rendererRef.current;
     const canvas = canvasRef.current;
@@ -167,11 +215,23 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({ onOpenFile }) 
         splitX: splitView ? splitPosition : 1.0,
         showOriginal: isComparingOriginal,
         showClipping,
+        showRetouchOverlay,
       });
       setHistogram(computeHistogram(canvas));
     });
     return () => cancelAnimationFrame(raf);
-  }, [image, params, splitView, splitPosition, isComparingOriginal, showClipping, setHistogram]);
+  }, [
+    image,
+    params,
+    retouchMask,
+    retouchMaskVersion,
+    splitView,
+    splitPosition,
+    isComparingOriginal,
+    showClipping,
+    showRetouchOverlay,
+    setHistogram,
+  ]);
 
   const handleFileLoad = async (file: File) => {
     if (!file.type.startsWith('image/')) return;
@@ -183,6 +243,17 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({ onOpenFile }) 
       URL.revokeObjectURL(url);
     };
     img.src = url;
+  };
+
+  const getNormalizedImagePoint = (clientX: number, clientY: number): { x: number; y: number } | null => {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return {
+      x: (clientX - rect.left) / rect.width,
+      y: (clientY - rect.top) / rect.height,
+    };
   };
 
   const handlePointerDown = (e: React.PointerEvent) => {
@@ -199,6 +270,30 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({ onOpenFile }) 
         },
       };
       updateFocusFromClientPoint(e.clientX, e.clientY);
+      return;
+    }
+
+    // Portrait local retouch brush (left-click without Shift; middle-click or Shift+drag still pans)
+    if (toolMode === 'retouch' && image && e.button === 0 && !e.shiftKey) {
+      const pt = getNormalizedImagePoint(e.clientX, e.clientY);
+      if (!pt) return;
+      const s = useEditorStore.getState();
+      const prevMask = cloneRetouchMask(s.retouchMask);
+      const mask = ensureRetouchMask();
+      if (!mask) return;
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      retouchDragRef.current = {
+        lastX: pt.x,
+        lastY: pt.y,
+        snapshot: {
+          params: { ...s.params },
+          crop: { ...s.crop },
+          activePresetId: s.activePresetId,
+          retouchMask: prevMask,
+        },
+      };
+      stampRetouchStroke(mask, pt.x, pt.y, pt.x, pt.y, s.retouchBrush);
+      notifyRetouchMaskUpdated();
       return;
     }
 
@@ -226,6 +321,34 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({ onOpenFile }) 
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
+    if (toolMode === 'retouch' && containerRef.current) {
+      const rect = containerRef.current.getBoundingClientRect();
+      setBrushCursor({
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top,
+        visible: true,
+      });
+    }
+
+    if (retouchDragRef.current) {
+      const pt = getNormalizedImagePoint(e.clientX, e.clientY);
+      const s = useEditorStore.getState();
+      if (pt && s.retouchMask) {
+        stampRetouchStroke(
+          s.retouchMask,
+          retouchDragRef.current.lastX,
+          retouchDragRef.current.lastY,
+          pt.x,
+          pt.y,
+          s.retouchBrush
+        );
+        retouchDragRef.current.lastX = pt.x;
+        retouchDragRef.current.lastY = pt.y;
+        notifyRetouchMaskUpdated();
+      }
+      return;
+    }
+
     if (focusDragRef.current) {
       updateFocusFromClientPoint(e.clientX, e.clientY);
       return;
@@ -254,6 +377,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({ onOpenFile }) 
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
+    if (retouchDragRef.current) {
+      commitHistory(retouchDragRef.current.snapshot);
+      retouchDragRef.current = null;
+      return;
+    }
     if (focusDragRef.current) {
       commitHistory(focusDragRef.current.snapshot);
       focusDragRef.current = null;
@@ -270,7 +398,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({ onOpenFile }) 
   };
 
   const handleDoubleClick = (e: React.MouseEvent) => {
-    if (toolMode === 'crop') return;
+    if (toolMode === 'crop' || toolMode === 'retouch') return;
     if (zoom > 1.05) {
       resetView();
     } else {
@@ -278,12 +406,19 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({ onOpenFile }) 
     }
   };
 
+  // Compute brush ring diameter in CSS pixels matching the shader's mask radius
+  const brushDiameterPx = Math.max(
+    8,
+    (retouchBrush.size / 100) * Math.min(displaySize.width, displaySize.height) * 0.13 * 2 * zoom
+  );
+
   return (
     <div
       ref={containerRef}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerLeave={() => setBrushCursor((prev) => (prev.visible ? { ...prev, visible: false } : prev))}
       onDoubleClick={handleDoubleClick}
       onDragOver={(e) => {
         e.preventDefault();
@@ -299,11 +434,13 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({ onOpenFile }) 
       className={`relative flex flex-1 items-center justify-center overflow-hidden bg-[#000000] ${
         isPickingFocus && params.dofBlur > 0
           ? 'cursor-crosshair'
-          : toolMode === 'pan' || (toolMode === 'select' && zoom > 1.01)
-            ? 'cursor-grab active:cursor-grabbing'
-            : toolMode === 'zoom'
-              ? 'cursor-zoom-in'
-              : 'cursor-default'
+          : toolMode === 'retouch' && image
+            ? 'cursor-none'
+            : toolMode === 'pan' || (toolMode === 'select' && zoom > 1.01)
+              ? 'cursor-grab active:cursor-grabbing'
+              : toolMode === 'zoom'
+                ? 'cursor-zoom-in'
+                : 'cursor-default'
       }`}
     >
       {/* Subtle studio ambient vignette */}
@@ -319,6 +456,39 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({ onOpenFile }) 
         <div className="pointer-events-none absolute top-4 left-1/2 z-20 -translate-x-1/2 rounded-full bg-[#0A84FF] px-3 py-1 text-[11px] font-semibold tracking-wide text-white shadow-lg">
           ORIGINAL (BEFORE)
         </div>
+      )}
+
+      {/* Portrait Retouch Brush Active Indicator */}
+      {toolMode === 'retouch' && image && !isComparingOriginal && (
+        <div className="pointer-events-none absolute top-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/15 bg-[#1c1c1e]/90 px-3.5 py-1 text-[11px] font-medium text-zinc-100 shadow-lg backdrop-blur-xl">
+          <span
+            className="h-2 w-2 rounded-full"
+            style={{ backgroundColor: BRUSH_RING_COLORS[retouchBrush.type] }}
+          />
+          <span>{BRUSH_LABELS[retouchBrush.type]}</span>
+          <span className="text-[10px] text-zinc-400">
+            ドラッグで塗る · [ ] サイズ · Shift+ドラッグ移動 · Esc終了
+          </span>
+        </div>
+      )}
+
+      {/* Retouch Brush Circular Cursor */}
+      {toolMode === 'retouch' && image && brushCursor.visible && (
+        <div
+          className="pointer-events-none absolute z-40 rounded-full border-[1.5px] shadow-[0_0_0_1px_rgba(0,0,0,0.65)]"
+          style={{
+            left: brushCursor.x,
+            top: brushCursor.y,
+            width: brushDiameterPx,
+            height: brushDiameterPx,
+            transform: 'translate(-50%, -50%)',
+            borderColor: BRUSH_RING_COLORS[retouchBrush.type],
+            backgroundColor:
+              retouchBrush.type === 'eraser'
+                ? 'rgba(255,255,255,0.08)'
+                : `${BRUSH_RING_COLORS[retouchBrush.type]}18`,
+          }}
+        />
       )}
 
       {/* Empty State when no photo is loaded */}

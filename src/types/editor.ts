@@ -27,9 +27,14 @@ export interface EditParams {
   dofFocusY: number;   // 0 to 100 (default 50)
 
   // Portrait Assist (Section 5.2)
-  skinSmooth: number;  // 0 to 100 (default 0)
-  catchlight: number;  // 0 to 100 (default 0)
-  skinWarmth: number;  // 0 to 100 (default 0)
+  skinSmooth: number;      // 0 to 100 (default 0)
+  beardNeutralize: number; // 0 to 100 (default 0) — 青髭・青み中和
+  darkCircleLift: number;  // 0 to 100 (default 0) — クマ・影軽減
+  skinEvenness: number;    // 0 to 100 (default 0) — 赤み・色ムラ補正
+  shineControl: number;    // 0 to 100 (default 0) — テカリ軽減
+  catchlight: number;      // 0 to 100 (default 0) — 瞳輝き
+  skinWarmth: number;      // 0 to 100 (default 0) — 血色感
+  teethWhiten: number;     // 0 to 100 (default 0) — 歯・白目クリア
 }
 
 export type ParamKey = keyof EditParams;
@@ -79,4 +84,20 @@ export interface ExportOptions {
   keepExif: boolean;
 }
 
-export type ToolMode = 'select' | 'pan' | 'zoom' | 'crop';
+export type ToolMode = 'select' | 'pan' | 'zoom' | 'crop' | 'retouch';
+
+export type RetouchBrushType = 'beard' | 'darkCircle' | 'blemish' | 'shine' | 'eraser';
+
+export interface RetouchBrushSettings {
+  type: RetouchBrushType;
+  size: number;     // 8 to 140 (% of min image dimension * 0.25 or px-normalized 1..100)
+  softness: number; // 0 to 100 %
+  strength: number; // 10 to 100 %
+}
+
+export interface RetouchMaskData {
+  width: number;
+  height: number;
+  data: Uint8Array; // RGBA: R=beard, G=darkCircle, B=blemish, A=shine (0..255)
+  version: number;  // incremented on every stroke for cheap change detection
+}

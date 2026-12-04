@@ -1,7 +1,17 @@
 import { create } from 'zustand';
 import { DEFAULT_PARAMS, NUANCE_PRESETS, PARAM_META } from '../data/presets';
+import { clearRetouchMask, cloneRetouchMask, createEmptyRetouchMask } from '../engine/retouchMask';
 import { HistogramBins } from '../engine/webglPipeline';
-import { CropState, EditParams, ExifData, ParamKey, ToolMode } from '../types/editor';
+import {
+  CropState,
+  EditParams,
+  ExifData,
+  ParamKey,
+  RetouchBrushSettings,
+  RetouchBrushType,
+  RetouchMaskData,
+  ToolMode,
+} from '../types/editor';
 
 export const DEFAULT_CROP: CropState = {
   x: 0,
@@ -17,6 +27,7 @@ export interface HistorySnapshot {
   params: EditParams;
   crop: CropState;
   activePresetId: string | null;
+  retouchMask?: RetouchMaskData | null;
 }
 
 export interface EditorTab {
@@ -30,6 +41,7 @@ export interface EditorTab {
   isSampleImage: boolean;
   params: EditParams;
   crop: CropState;
+  retouchMask: RetouchMaskData | null;
   activePresetId: string | null;
   past: HistorySnapshot[];
   future: HistorySnapshot[];
@@ -63,6 +75,8 @@ interface EditorState {
   isSampleImage: boolean;
   params: EditParams;
   crop: CropState;
+  retouchMask: RetouchMaskData | null;
+  retouchMaskVersion: number;
   activePresetId: string | null;
   activeParamKey: ParamKey;
   past: HistorySnapshot[];
@@ -70,6 +84,8 @@ interface EditorState {
 
   // UI & View state
   toolMode: ToolMode;
+  retouchBrush: RetouchBrushSettings;
+  showRetouchOverlay: boolean;
   splitView: boolean;
   splitPosition: number;
   isComparingOriginal: boolean;
@@ -109,6 +125,11 @@ interface EditorState {
   setActiveParamKey: (key: ParamKey) => void;
   stepActiveParam: (direction: 1 | -1) => void;
   setToolMode: (mode: ToolMode) => void;
+  setRetouchBrush: (patch: Partial<RetouchBrushSettings>) => void;
+  setShowRetouchOverlay: (show: boolean) => void;
+  ensureRetouchMask: () => RetouchMaskData | null;
+  notifyRetouchMaskUpdated: () => void;
+  clearRetouchMask: (type?: Exclude<RetouchBrushType, 'eraser'>) => void;
   setSplitView: (enabled: boolean) => void;
   setSplitPosition: (pos: number) => void;
   setComparingOriginal: (comparing: boolean) => void;
@@ -144,12 +165,21 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   isSampleImage: false,
   params: { ...DEFAULT_PARAMS },
   crop: { ...DEFAULT_CROP },
+  retouchMask: null,
+  retouchMaskVersion: 0,
   activePresetId: null,
   activeParamKey: 'exposure',
   past: [],
   future: [],
 
   toolMode: 'select',
+  retouchBrush: {
+    type: 'beard',
+    size: 32,
+    softness: 78,
+    strength: 75,
+  },
+  showRetouchOverlay: false,
   splitView: false,
   splitPosition: 0.5,
   isComparingOriginal: false,
@@ -180,6 +210,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       isSampleImage: target.isSampleImage,
       params: { ...target.params },
       crop: { ...target.crop },
+      retouchMask: target.retouchMask,
+      retouchMaskVersion: target.retouchMask?.version ?? 0,
       activePresetId: target.activePresetId,
       past: target.past,
       future: target.future,
@@ -203,6 +235,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         isSampleImage: false,
         params: { ...DEFAULT_PARAMS },
         crop: { ...DEFAULT_CROP },
+        retouchMask: null,
+        retouchMaskVersion: 0,
         activePresetId: null,
         past: [],
         future: [],
@@ -226,6 +260,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       isSampleImage: fallback.isSampleImage,
       params: { ...fallback.params },
       crop: { ...fallback.crop },
+      retouchMask: fallback.retouchMask,
+      retouchMaskVersion: fallback.retouchMask?.version ?? 0,
       activePresetId: fallback.activePresetId,
       past: fallback.past,
       future: fallback.future,
@@ -251,6 +287,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       : null;
     const label = presetName ? `案${nextNum} · ${presetName}` : `一時保存 #${nextNum}`;
     const newId = makeTabId();
+    const clonedMask = cloneRetouchMask(state.retouchMask);
     const newTab: EditorTab = {
       id: newId,
       title: label,
@@ -262,6 +299,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       isSampleImage: state.isSampleImage,
       params: { ...state.params },
       crop: { ...state.crop },
+      retouchMask: clonedMask,
       activePresetId: state.activePresetId,
       past: [...state.past],
       future: [],
@@ -280,6 +318,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       isSampleImage: newTab.isSampleImage,
       params: { ...newTab.params },
       crop: { ...newTab.crop },
+      retouchMask: clonedMask,
+      retouchMaskVersion: clonedMask?.version ?? 0,
       activePresetId: newTab.activePresetId,
       past: newTab.past,
       future: [],
@@ -301,6 +341,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       isSampleImage: false,
       params: { ...DEFAULT_PARAMS },
       crop: { ...DEFAULT_CROP },
+      retouchMask: null,
       activePresetId: null,
       past: [],
       future: [],
@@ -324,6 +365,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       isSampleImage: false,
       params: { ...DEFAULT_PARAMS },
       crop: { ...DEFAULT_CROP },
+      retouchMask: null,
+      retouchMaskVersion: 0,
       activePresetId: null,
       past: [],
       future: [],
@@ -343,6 +386,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       isSampleImage: isSample,
       params: { ...DEFAULT_PARAMS },
       crop: { ...DEFAULT_CROP },
+      retouchMask: null,
       activePresetId: null,
       past: [],
       future: [],
@@ -357,6 +401,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       isSampleImage: isSample,
       params: { ...DEFAULT_PARAMS },
       crop: { ...DEFAULT_CROP },
+      retouchMask: null,
+      retouchMaskVersion: 0,
       activePresetId: null,
       past: [],
       future: [],
@@ -399,11 +445,20 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   commitHistory: (prevSnapshot) => {
     const state = get();
-    const snap = prevSnapshot ?? {
-      params: { ...state.params },
-      crop: { ...state.crop },
-      activePresetId: state.activePresetId,
-    };
+    const snap: HistorySnapshot = prevSnapshot
+      ? {
+          ...prevSnapshot,
+          retouchMask:
+            prevSnapshot.retouchMask !== undefined
+              ? prevSnapshot.retouchMask
+              : cloneRetouchMask(state.retouchMask),
+        }
+      : {
+          params: { ...state.params },
+          crop: { ...state.crop },
+          activePresetId: state.activePresetId,
+          retouchMask: cloneRetouchMask(state.retouchMask),
+        };
     const nextPast = [...state.past.slice(-49), snap];
     set({
       tabs: syncActiveTab(state.tabs, state.activeTabId, { past: nextPast, future: [] }),
@@ -447,8 +502,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const nextParams: EditParams = {
       ...DEFAULT_PARAMS,
       skinSmooth: state.params.skinSmooth,
+      beardNeutralize: state.params.beardNeutralize,
+      darkCircleLift: state.params.darkCircleLift,
+      skinEvenness: state.params.skinEvenness,
+      shineControl: state.params.shineControl,
       catchlight: state.params.catchlight,
       skinWarmth: state.params.skinWarmth,
+      teethWhiten: state.params.teethWhiten,
       ...preset.params,
     };
     set({
@@ -471,6 +531,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       params: { ...state.params },
       crop: { ...state.crop },
       activePresetId: state.activePresetId,
+      retouchMask: cloneRetouchMask(state.retouchMask),
     };
     const nextPast = [...state.past.slice(-49), snap];
     const nextParams = { ...DEFAULT_PARAMS };
@@ -479,6 +540,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       tabs: syncActiveTab(state.tabs, state.activeTabId, {
         params: nextParams,
         crop: nextCrop,
+        retouchMask: null,
         activePresetId: null,
         past: nextPast,
         future: [],
@@ -487,6 +549,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       future: [],
       params: nextParams,
       crop: nextCrop,
+      retouchMask: null,
+      retouchMaskVersion: state.retouchMaskVersion + 1,
       activePresetId: null,
     });
   },
@@ -548,21 +612,27 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       params: { ...state.params },
       crop: { ...state.crop },
       activePresetId: state.activePresetId,
+      retouchMask: cloneRetouchMask(state.retouchMask),
     };
     const nextPast = state.past.slice(0, -1);
     const nextFuture = [current, ...state.future];
+    const restoredMask =
+      prev.retouchMask !== undefined ? cloneRetouchMask(prev.retouchMask) : state.retouchMask;
     set({
       tabs: syncActiveTab(state.tabs, state.activeTabId, {
         past: nextPast,
         future: nextFuture,
         params: prev.params,
         crop: prev.crop,
+        retouchMask: restoredMask,
         activePresetId: prev.activePresetId,
       }),
       past: nextPast,
       future: nextFuture,
       params: prev.params,
       crop: prev.crop,
+      retouchMask: restoredMask,
+      retouchMaskVersion: state.retouchMaskVersion + 1,
       activePresetId: prev.activePresetId,
     });
   },
@@ -575,21 +645,27 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       params: { ...state.params },
       crop: { ...state.crop },
       activePresetId: state.activePresetId,
+      retouchMask: cloneRetouchMask(state.retouchMask),
     };
     const nextPast = [...state.past, current];
     const nextFuture = state.future.slice(1);
+    const restoredMask =
+      next.retouchMask !== undefined ? cloneRetouchMask(next.retouchMask) : state.retouchMask;
     set({
       tabs: syncActiveTab(state.tabs, state.activeTabId, {
         past: nextPast,
         future: nextFuture,
         params: next.params,
         crop: next.crop,
+        retouchMask: restoredMask,
         activePresetId: next.activePresetId,
       }),
       past: nextPast,
       future: nextFuture,
       params: next.params,
       crop: next.crop,
+      retouchMask: restoredMask,
+      retouchMaskVersion: state.retouchMaskVersion + 1,
       activePresetId: next.activePresetId,
     });
   },
@@ -604,6 +680,68 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   setToolMode: (toolMode) => set({ toolMode }),
+  setRetouchBrush: (patch) =>
+    set((state) => ({
+      retouchBrush: {
+        ...state.retouchBrush,
+        ...patch,
+        size:
+          patch.size !== undefined
+            ? Math.min(140, Math.max(8, Math.round(patch.size)))
+            : state.retouchBrush.size,
+        softness:
+          patch.softness !== undefined
+            ? Math.min(100, Math.max(0, Math.round(patch.softness)))
+            : state.retouchBrush.softness,
+        strength:
+          patch.strength !== undefined
+            ? Math.min(100, Math.max(10, Math.round(patch.strength)))
+            : state.retouchBrush.strength,
+      },
+    })),
+  setShowRetouchOverlay: (showRetouchOverlay) => set({ showRetouchOverlay }),
+  ensureRetouchMask: () => {
+    const state = get();
+    if (state.retouchMask) return state.retouchMask;
+    if (!state.image) return null;
+    const mask = createEmptyRetouchMask(state.image.naturalWidth, state.image.naturalHeight, 512);
+    set({
+      tabs: syncActiveTab(state.tabs, state.activeTabId, { retouchMask: mask }),
+      retouchMask: mask,
+      retouchMaskVersion: state.retouchMaskVersion + 1,
+    });
+    return mask;
+  },
+  notifyRetouchMaskUpdated: () => {
+    const state = get();
+    set({
+      tabs: syncActiveTab(state.tabs, state.activeTabId, { retouchMask: state.retouchMask }),
+      retouchMaskVersion: state.retouchMaskVersion + 1,
+    });
+  },
+  clearRetouchMask: (type) => {
+    const state = get();
+    if (!state.retouchMask) return;
+    const snap: HistorySnapshot = {
+      params: { ...state.params },
+      crop: { ...state.crop },
+      activePresetId: state.activePresetId,
+      retouchMask: cloneRetouchMask(state.retouchMask),
+    };
+    const nextMask = clearRetouchMask(state.retouchMask, type);
+    const nextPast = [...state.past.slice(-49), snap];
+    set({
+      tabs: syncActiveTab(state.tabs, state.activeTabId, {
+        retouchMask: nextMask,
+        past: nextPast,
+        future: [],
+      }),
+      past: nextPast,
+      future: [],
+      retouchMask: nextMask,
+      retouchMaskVersion: state.retouchMaskVersion + 1,
+    });
+  },
   setSplitView: (splitView) => set({ splitView }),
   setSplitPosition: (pos) => set({ splitPosition: Math.min(0.98, Math.max(0.02, pos)) }),
   setComparingOriginal: (isComparingOriginal) => set({ isComparingOriginal }),

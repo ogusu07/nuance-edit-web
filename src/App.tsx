@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Brush,
   CheckCircle2,
   Columns2,
   Crop,
@@ -95,10 +96,27 @@ export function App() {
 
       if (e.key === '[') {
         e.preventDefault();
-        stepActiveParam(-1);
+        const st = useEditorStore.getState();
+        if (st.toolMode === 'retouch') {
+          st.setRetouchBrush({ size: st.retouchBrush.size - 6 });
+        } else {
+          stepActiveParam(-1);
+        }
       } else if (e.key === ']') {
         e.preventDefault();
-        stepActiveParam(1);
+        const st = useEditorStore.getState();
+        if (st.toolMode === 'retouch') {
+          st.setRetouchBrush({ size: st.retouchBrush.size + 6 });
+        } else {
+          stepActiveParam(1);
+        }
+      } else if (e.key === 'Escape') {
+        const st = useEditorStore.getState();
+        if (st.toolMode === 'retouch' || st.toolMode === 'crop') {
+          setToolMode('select');
+        }
+      } else if (e.key.toLowerCase() === 'b') {
+        setToolMode(useEditorStore.getState().toolMode === 'retouch' ? 'select' : 'retouch');
       } else if (e.key.toLowerCase() === 'h') {
         setToolMode('pan');
       } else if (e.key.toLowerCase() === 'z') {
@@ -219,7 +237,8 @@ export function App() {
                 <div className="space-y-2 text-[11px] text-zinc-300">
                   <div className="flex justify-between"><span>一時保存（新規タブ）</span><kbd className="rounded-md bg-white/10 px-1.5 py-0.5 text-zinc-100">Ctrl+S</kbd></div>
                   <div className="flex justify-between"><span>Before比較（長押し）</span><kbd className="rounded-md bg-white/10 px-1.5 py-0.5 text-zinc-100">Space / \</kbd></div>
-                  <div className="flex justify-between"><span>数値の微減 / 微増</span><kbd className="rounded-md bg-white/10 px-1.5 py-0.5 text-zinc-100">[ / ]</kbd></div>
+                  <div className="flex justify-between"><span>数値の微減 / 微増（ブラシサイズ）</span><kbd className="rounded-md bg-white/10 px-1.5 py-0.5 text-zinc-100">[ / ]</kbd></div>
+                  <div className="flex justify-between"><span>部分レタッチブラシ</span><kbd className="rounded-md bg-white/10 px-1.5 py-0.5 text-zinc-100">B</kbd></div>
                   <div className="flex justify-between"><span>パン / ズームツール</span><kbd className="rounded-md bg-white/10 px-1.5 py-0.5 text-zinc-100">H / Z</kbd></div>
                   <div className="flex justify-between"><span>パネル非表示</span><kbd className="rounded-md bg-white/10 px-1.5 py-0.5 text-zinc-100">Tab</kbd></div>
                   <div className="flex justify-between"><span>Undo / Redo</span><kbd className="rounded-md bg-white/10 px-1.5 py-0.5 text-zinc-100">Ctrl+Z / Shift+Z</kbd></div>
@@ -307,6 +326,22 @@ export function App() {
                   トリミング
                 </button>
                 <HelpTooltip text="アスペクト比の指定、傾き補正、構図ガイドを使って写真を切り抜きます（ショートカット: C）。" />
+              </div>
+
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setToolMode(toolMode === 'retouch' ? 'select' : 'retouch')}
+                  className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition ${
+                    toolMode === 'retouch'
+                      ? 'bg-[#FF375F] text-white shadow'
+                      : 'bg-white/[0.06] text-zinc-200 hover:bg-white/[0.12]'
+                  }`}
+                >
+                  <Brush className="h-3.5 w-3.5" />
+                  部分レタッチ
+                </button>
+                <HelpTooltip text="青髭・クマ・ニキビやシミ・テカリを写真上で直接なぞって部分的に補正します（ショートカット: B）。" />
               </div>
             </div>
 

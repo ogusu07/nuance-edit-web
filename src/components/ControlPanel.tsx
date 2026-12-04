@@ -1,13 +1,76 @@
-import React, { useState } from 'react';
-import { ChevronDown, ChevronRight, Crosshair, Eye, EyeOff, Info, Sparkles, Sliders, UserCheck } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  Brush,
+  ChevronDown,
+  ChevronRight,
+  Crosshair,
+  Eraser,
+  Eye,
+  EyeOff,
+  Info,
+  Sparkles,
+  Sliders,
+  Trash2,
+  UserCheck,
+} from 'lucide-react';
 import { NUANCE_PRESETS } from '../data/presets';
+import { hasRetouchChannelContent, hasRetouchMaskContent } from '../engine/retouchMask';
 import { useEditorStore } from '../store/useEditorStore';
-import { AspectPreset, CompositionGuide } from '../types/editor';
+import { AspectPreset, CompositionGuide, ParamKey, RetouchBrushType } from '../types/editor';
 import { HelpTooltip } from './HelpTooltip';
 import { HistogramPanel } from './HistogramPanel';
 import { ParamSlider } from './ParamSlider';
 
 type ProTab = 'tone' | 'color' | 'detail';
+
+const PORTRAIT_TOGGLES: readonly { key: ParamKey; label: string; presetVal: number }[] = [
+  { key: 'beardNeutralize', label: '青髭・青み補正', presetVal: 55 },
+  { key: 'skinSmooth', label: '肌スムース', presetVal: 45 },
+  { key: 'darkCircleLift', label: 'クマ・影軽減', presetVal: 45 },
+  { key: 'skinEvenness', label: '赤み・色ムラ', presetVal: 45 },
+  { key: 'shineControl', label: 'テカリ軽減', presetVal: 45 },
+  { key: 'skinWarmth', label: '血色感', presetVal: 40 },
+  { key: 'catchlight', label: '瞳輝き', presetVal: 55 },
+  { key: 'teethWhiten', label: '歯・白目', presetVal: 45 },
+];
+
+const RETOUCH_BRUSH_MODES: readonly {
+  type: RetouchBrushType;
+  label: string;
+  color: string;
+  hint: string;
+}[] = [
+  {
+    type: 'beard',
+    label: '青髭補正',
+    color: '#FF9F0A',
+    hint: '顎・口周りの青髭や剃り跡をなぞると、青みを中和し周囲の肌色へ自然に馴染ませます。',
+  },
+  {
+    type: 'darkCircle',
+    label: 'クマ・影',
+    color: '#64D2FF',
+    hint: '目の下のクマやほうれい線の影をなぞると、肌の質感を保ちながら自然に明るくします。',
+  },
+  {
+    type: 'blemish',
+    label: 'シミ・肌荒れ',
+    color: '#FF375F',
+    hint: 'ニキビ・シミ・毛穴が気になる箇所をなぞると、周囲の健康的な肌へ滑らかにカバーします。',
+  },
+  {
+    type: 'shine',
+    label: 'テカリ軽減',
+    color: '#FFD60A',
+    hint: 'おでこや鼻筋の強いテカリをなぞると、白飛びを抑えてマットな肌質感に整えます。',
+  },
+  {
+    type: 'eraser',
+    label: '消しゴム',
+    color: '#e5e5ea',
+    hint: 'ブラシで塗った部分レタッチをなぞって元に戻します。',
+  },
+];
 
 export const ControlPanel: React.FC = () => {
   const activePresetId = useEditorStore((s) => s.activePresetId);
@@ -15,6 +78,14 @@ export const ControlPanel: React.FC = () => {
   const proExpanded = useEditorStore((s) => s.proExpanded);
   const setProExpanded = useEditorStore((s) => s.setProExpanded);
   const toolMode = useEditorStore((s) => s.toolMode);
+  const setToolMode = useEditorStore((s) => s.setToolMode);
+  const retouchBrush = useEditorStore((s) => s.retouchBrush);
+  const setRetouchBrush = useEditorStore((s) => s.setRetouchBrush);
+  const showRetouchOverlay = useEditorStore((s) => s.showRetouchOverlay);
+  const setShowRetouchOverlay = useEditorStore((s) => s.setShowRetouchOverlay);
+  const retouchMask = useEditorStore((s) => s.retouchMask);
+  const retouchMaskVersion = useEditorStore((s) => s.retouchMaskVersion);
+  const clearRetouchMask = useEditorStore((s) => s.clearRetouchMask);
   const crop = useEditorStore((s) => s.crop);
   const setCrop = useEditorStore((s) => s.setCrop);
   const resetCrop = useEditorStore((s) => s.resetCrop);
@@ -32,6 +103,24 @@ export const ControlPanel: React.FC = () => {
   const setParam = useEditorStore((s) => s.setParam);
 
   const [proTab, setProTab] = useState<ProTab>('tone');
+  const [showAllPortraitSliders, setShowAllPortraitSliders] = useState(false);
+
+  const activePortraitKeys = PORTRAIT_TOGGLES.filter((item) => params[item.key] > 0).map(
+    (item) => item.key
+  );
+
+  const maskStatus = useMemo(() => {
+    void retouchMaskVersion;
+    return {
+      any: hasRetouchMaskContent(retouchMask),
+      beard: hasRetouchChannelContent(retouchMask, 'beard'),
+      darkCircle: hasRetouchChannelContent(retouchMask, 'darkCircle'),
+      blemish: hasRetouchChannelContent(retouchMask, 'blemish'),
+      shine: hasRetouchChannelContent(retouchMask, 'shine'),
+    };
+  }, [retouchMask, retouchMaskVersion]);
+
+  const activeBrushMeta = RETOUCH_BRUSH_MODES.find((m) => m.type === retouchBrush.type)!;
 
   const exifSummary = [exif.model, exif.lens, exif.fNumber, exif.exposureTime, exif.iso]
     .filter(Boolean)
@@ -278,48 +367,226 @@ export const ControlPanel: React.FC = () => {
           </div>
         </section>
 
-        {/* 3. Portrait One-Touch Assist (Section 5.2) */}
-        <section className="rounded-2xl border border-white/[0.06] bg-white/[0.03] p-3">
-          <div className="mb-2.5 flex items-center justify-between px-0.5">
+        {/* 3. Portrait Assist & Local Retouch Brush (Section 5.2 Enhanced) */}
+        <section className="rounded-2xl border border-white/[0.06] bg-white/[0.03] p-3 space-y-2.5">
+          <div className="flex items-center justify-between px-0.5">
             <div className="flex items-center gap-1.5">
               <UserCheck className="h-3.5 w-3.5 text-[#FF375F]" />
               <h2 className="text-xs font-semibold tracking-tight text-white">ポートレート補正</h2>
-              <HelpTooltip text="人物写真の肌質感・瞳の輝き・血色感をワンタッチで自然に引き立てます。オンにすると強度の微調整スライダーが表示されます。" />
+              <HelpTooltip text="青髭の青み中和・肌スムース・クマ軽減・赤み補正・テカリ軽減・瞳や歯のクリア補正まで、人物レタッチを自然に仕上げます。" />
             </div>
+            {(activePortraitKeys.length > 0 || showAllPortraitSliders) && (
+              <button
+                type="button"
+                onClick={() => setShowAllPortraitSliders(!showAllPortraitSliders)}
+                className="text-[10px] font-medium text-zinc-400 transition hover:text-white"
+              >
+                {showAllPortraitSliders ? '有効のみ表示' : 'すべて調整'}
+              </button>
+            )}
           </div>
 
-          <div className="grid grid-cols-3 gap-1.5">
-            {(
-              [
-                ['skinSmooth', '肌スムース', 45],
-                ['catchlight', '瞳輝き', 55],
-                ['skinWarmth', '血色感', 40],
-              ] as const
-            ).map(([key, label, presetVal]) => {
+          {/* 8 One-Touch Portrait Toggles */}
+          <div className="grid grid-cols-2 gap-1.5">
+            {PORTRAIT_TOGGLES.map(({ key, label, presetVal }) => {
               const isOn = params[key] > 0;
               return (
                 <button
                   key={key}
                   type="button"
                   onClick={() => setParam(key, isOn ? 0 : presetVal, true)}
-                  className={`rounded-xl border px-2 py-2 text-[11px] font-medium transition-all ${isOn
-                    ? 'border-[#FF375F]/50 bg-[#FF375F]/20 text-white shadow-sm'
-                    : 'border-white/[0.06] bg-white/[0.04] text-zinc-300 hover:bg-white/[0.09] hover:text-white'
-                    }`}
+                  className={`flex items-center justify-between rounded-xl border px-2.5 py-1.5 text-[11px] font-medium transition-all ${
+                    isOn
+                      ? 'border-[#FF375F]/55 bg-[#FF375F]/20 text-white shadow-sm'
+                      : 'border-white/[0.06] bg-white/[0.04] text-zinc-300 hover:bg-white/[0.09] hover:text-white'
+                  }`}
                 >
-                  {label}
+                  <span className="truncate">{label}</span>
+                  {isOn && (
+                    <span className="ml-1 shrink-0 font-mono text-[10px] text-[#ff8aa0]">
+                      {Math.round(params[key])}
+                    </span>
+                  )}
                 </button>
               );
             })}
           </div>
 
-          {(params.skinSmooth > 0 || params.catchlight > 0 || params.skinWarmth > 0) && (
-            <div className="mt-2.5 space-y-1 border-t border-white/[0.06] pt-2">
-              <ParamSlider paramKey="skinSmooth" showNumericInput={proExpanded} />
-              <ParamSlider paramKey="catchlight" showNumericInput={proExpanded} />
-              <ParamSlider paramKey="skinWarmth" showNumericInput={proExpanded} />
+          {/* Active or All Portrait Sliders */}
+          {(activePortraitKeys.length > 0 || showAllPortraitSliders) && (
+            <div className="space-y-1 border-t border-white/[0.06] pt-2">
+              {(showAllPortraitSliders
+                ? PORTRAIT_TOGGLES.map((t) => t.key)
+                : activePortraitKeys
+              ).map((key) => (
+                <ParamSlider key={key} paramKey={key} showNumericInput={proExpanded} />
+              ))}
             </div>
           )}
+
+          {/* Local Portrait Retouch Brush Sub-Panel */}
+          <div
+            className={`rounded-xl border p-2.5 space-y-2.5 transition-colors ${
+              toolMode === 'retouch'
+                ? 'border-[#FF375F]/50 bg-[#FF375F]/[0.08]'
+                : 'border-white/[0.06] bg-black/25'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Brush className="h-3.5 w-3.5 text-[#FF9F0A]" />
+                <span className="text-[11px] font-semibold text-zinc-100">部分レタッチブラシ</span>
+                <HelpTooltip text="青髭・クマ・シミ・テカリなど、気になる箇所を写真上で直接なぞって狙い撃ち補正します。何度でも重ね塗りや消しゴム調整ができます（ショートカット: B）。" />
+              </div>
+              <button
+                type="button"
+                disabled={!image}
+                onClick={() => setToolMode(toolMode === 'retouch' ? 'select' : 'retouch')}
+                className={`rounded-full px-2.5 py-1 text-[10px] font-semibold transition-all disabled:opacity-40 ${
+                  toolMode === 'retouch'
+                    ? 'bg-[#FF375F] text-white shadow'
+                    : 'bg-white/[0.09] text-zinc-200 hover:bg-white/[0.16]'
+                }`}
+              >
+                {toolMode === 'retouch' ? 'ブラシ中 (終了)' : 'ブラシで塗る'}
+              </button>
+            </div>
+
+            {/* Brush Mode Selector */}
+            <div className="grid grid-cols-3 gap-1">
+              {RETOUCH_BRUSH_MODES.map((m) => {
+                const selected = retouchBrush.type === m.type;
+                const hasPaint =
+                  m.type !== 'eraser' && maskStatus[m.type];
+                return (
+                  <button
+                    key={m.type}
+                    type="button"
+                    onClick={() => {
+                      setRetouchBrush({ type: m.type });
+                      if (image && toolMode !== 'retouch') setToolMode('retouch');
+                    }}
+                    className={`flex items-center justify-center gap-1 rounded-lg border px-1.5 py-1.5 text-[10px] font-medium transition-all ${
+                      selected
+                        ? 'border-white/30 bg-white/[0.14] text-white shadow-sm'
+                        : 'border-transparent bg-white/[0.04] text-zinc-300 hover:bg-white/[0.09] hover:text-white'
+                    }`}
+                  >
+                    {m.type === 'eraser' ? (
+                      <Eraser className="h-3 w-3 shrink-0 text-zinc-300" />
+                    ) : (
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{
+                          backgroundColor: m.color,
+                          opacity: hasPaint || selected ? 1 : 0.45,
+                        }}
+                      />
+                    )}
+                    <span className="truncate">{m.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <p className="text-[10px] leading-relaxed text-zinc-400">{activeBrushMeta.hint}</p>
+
+            {/* Brush Size / Softness / Strength */}
+            <div className="space-y-2 pt-0.5">
+              <div>
+                <div className="mb-1 flex items-center justify-between text-[10px] text-zinc-300">
+                  <span>ブラシサイズ</span>
+                  <span className="font-mono text-zinc-100">{retouchBrush.size}</span>
+                </div>
+                <input
+                  type="range"
+                  min={8}
+                  max={140}
+                  step={1}
+                  value={retouchBrush.size}
+                  onChange={(e) => setRetouchBrush({ size: parseInt(e.target.value, 10) })}
+                  className="nuance-slider h-3.5 w-full rounded-full bg-white/15"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <div className="mb-1 flex items-center justify-between text-[10px] text-zinc-300">
+                    <span>ぼかし</span>
+                    <span className="font-mono text-zinc-100">{retouchBrush.softness}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={retouchBrush.softness}
+                    onChange={(e) => setRetouchBrush({ softness: parseInt(e.target.value, 10) })}
+                    className="nuance-slider h-3.5 w-full rounded-full bg-white/15"
+                  />
+                </div>
+                <div>
+                  <div className="mb-1 flex items-center justify-between text-[10px] text-zinc-300">
+                    <span>強さ</span>
+                    <span className="font-mono text-zinc-100">{retouchBrush.strength}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={10}
+                    max={100}
+                    step={1}
+                    value={retouchBrush.strength}
+                    onChange={(e) => setRetouchBrush({ strength: parseInt(e.target.value, 10) })}
+                    className="nuance-slider h-3.5 w-full rounded-full bg-white/15"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Mask Visualization & Clear Actions */}
+            <div className="flex items-center justify-between gap-1.5 border-t border-white/[0.06] pt-2">
+              <button
+                type="button"
+                disabled={!maskStatus.any}
+                onClick={() => setShowRetouchOverlay(!showRetouchOverlay)}
+                className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-medium transition disabled:opacity-35 ${
+                  showRetouchOverlay
+                    ? 'bg-[#0A84FF]/25 text-[#64D2FF]'
+                    : 'bg-white/[0.05] text-zinc-300 hover:bg-white/[0.1] hover:text-white'
+                }`}
+              >
+                {showRetouchOverlay ? (
+                  <Eye className="h-3 w-3" />
+                ) : (
+                  <EyeOff className="h-3 w-3" />
+                )}
+                <span>塗った範囲を表示</span>
+              </button>
+
+              {maskStatus.any && (
+                <div className="flex items-center gap-1">
+                  {retouchBrush.type !== 'eraser' && maskStatus[retouchBrush.type] && (
+                    <button
+                      type="button"
+                      onClick={() => clearRetouchMask(retouchBrush.type as Exclude<RetouchBrushType, 'eraser'>)}
+                      className="rounded-lg bg-white/[0.05] px-2 py-1 text-[10px] font-medium text-zinc-300 transition hover:bg-white/[0.12] hover:text-white"
+                    >
+                      この項目を消去
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => clearRetouchMask()}
+                    title="すべての部分ブラシ補正を消去"
+                    className="flex items-center gap-1 rounded-lg bg-white/[0.05] px-2 py-1 text-[10px] font-medium text-zinc-400 transition hover:bg-[#FF375F]/20 hover:text-[#ff8aa0]"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    <span>全消去</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
         </section>
 
         {/* 4. Professional Detail Toggle (Progressive Disclosure Tier 2) */}
